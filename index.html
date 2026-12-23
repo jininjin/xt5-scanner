@@ -1,0 +1,364 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>XT5 scanner</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#0e4c5e">
+<link rel="manifest" href="manifest.webmanifest"><link rel="icon" href="icon.svg">
+<!-- XT5 scanner. Reads OBD-II data through an ELM327-compatible adapter.
+Connection approach adapted from paulpessoa/elm327-scanner (MIT, (c) 2026 Paul Pessoa).
+GM reading definitions from OBDb/Cadillac-XT5 (CC BY-SA 4.0, https://github.com/OBDb/Cadillac-XT5), selected and reformatted. -->
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0c1a1f);--ink:light-dark(#13262d,#e8f1f3);--mute:light-dark(#4d626a,#a3b8bf);--line:light-dark(#d5dfe2,#263b43);--soft:light-dark(#eef4f5,#142830);--bad:light-dark(#c23c0c,#ff8a5c);--link:light-dark(#0e5a70,#7fd0e6)}
+*{box-sizing:border-box;min-width:0}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Overpass,"Segoe UI",Roboto,Arial,sans-serif;overflow-x:clip}
+h1,h2,h3,p{margin:0}h1{font-size:20px}h2{font-size:23px;line-height:1.15}h3{font-size:17px;line-height:1.3}
+.in{max-width:860px;margin:auto;padding-inline:max(5vw,16px)}header{background:#0e4c5e;color:#fff;padding-block:18px}header p{color:#d3e6eb;font-size:15px}
+main{display:grid;gap:26px;padding-block:22px 80px}section{display:grid;gap:12px}
+button,.btn{font:inherit;font-weight:600;min-height:46px;padding:8px 16px;border-radius:8px;border:1.5px solid var(--line);background:var(--bg);color:var(--ink);cursor:pointer}
+button:disabled{opacity:.5;cursor:default}.pri{background:#c9430f;border-color:#c9430f;color:#fff}header button{background:transparent;color:#fff;border-color:#ffffff80}
+:focus-visible{outline:3px solid #3aa6c4;outline-offset:2px}.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.m{color:var(--mute);font-size:14px}
+.card{background:var(--soft);border-radius:12px;padding:16px;display:grid;gap:8px}.bad{color:var(--bad)}.it{border-top:1px solid var(--line);padding:12px 0}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}.g{background:var(--soft);border-radius:10px;padding:12px}.g b{display:block;font-size:26px;line-height:1.1;font-variant-numeric:tabular-nums}.g span{font-size:14px;color:var(--mute)}
+svg{width:100%;height:120px;background:var(--soft);border-radius:10px}a{color:var(--link)}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;max-height:280px;overflow:auto;background:var(--soft);padding:12px;border-radius:8px;margin:0}
+[hidden]{display:none!important}label.ck{display:flex;gap:10px;align-items:flex-start}label.ck input{width:22px;height:22px;flex:none}ul{margin:0;padding-left:20px}summary{cursor:pointer;font-weight:600;min-height:32px;color:var(--link)}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style></head><body>
+<header><div class="in"><div class="row" style="justify-content:space-between"><h1>XT5 scanner</h1><button id="off" hidden>Disconnect</button></div><p id="stat" role="status">Not connected</p></div></header>
+<main class="in">
+<section id="s-con"><h2>Connect to the car</h2>
+<ul><li>Park. Plug the adapter into the OBD-II port under the dash, left of the steering column.</li><li>Turn the ignition on. For live readings, start the engine outdoors.</li><li>Close any other scanner app first, since the adapter talks to one at a time.</li></ul>
+<div class="row"><button class="pri" id="ble">Bluetooth LE adapter</button><button id="ser">Classic Bluetooth or USB</button><button id="demo">Try the demo</button></div>
+<p class="m">Not sure which Bluetooth you have? Try LE first. If the adapter isn't listed, pair it in your device's Bluetooth settings, then use the second button.</p><div id="warn"></div></section>
+<section id="s-scan" hidden><div class="row"><button class="pri" id="scan">Run full scan</button><button id="live">Live readings</button></div><p class="m" id="prog" role="status"></p><div id="rep" style="display:grid;gap:22px"></div></section>
+<section id="s-live" hidden><h2>Live readings</h2><div class="card" id="warmup"></div><svg id="ch" role="img" aria-label="Coolant temperature over time"></svg><div class="grid" id="lv"></div><div class="row"><button id="csv">Save recording as CSV</button></div><p class="m">Have a passenger watch this if the car is moving.</p></section>
+<section><details><summary>Connection log</summary><div style="display:grid;gap:8px;padding-top:8px"><pre id="log"></pre><div class="row"><button id="clog">Copy log</button></div><p class="m">If something doesn't work, send this log to Claude. It can include your VIN.</p></div></details>
+<details><summary>About and credits</summary><p class="m" style="padding-top:8px">Reads engine and transmission emissions data. It can't read ABS, airbag, camera or body codes, program anything or replace a dealer scan. Everything stays on this device. Connection approach adapted from <a href="https://github.com/paulpessoa/elm327-scanner">elm327-scanner</a> (MIT). GM readings from <a href="https://github.com/OBDb/Cadillac-XT5">OBDb Cadillac XT5</a> (<a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a>), selected and reformatted. Not affiliated with GM or Cadillac.</p></details></section>
+</main>
+<script type="text/plain" id="codes">P0010Intake cam position actuator circuit, bank 1
+P0011Intake cam timing too advanced, bank 1
+P0012Intake cam timing too retarded, bank 1
+P0013Exhaust cam position actuator circuit, bank 1
+P0014Exhaust cam timing too advanced, bank 1
+P0015Exhaust cam timing too retarded, bank 1
+P0016Crankshaft and intake camshaft out of step, bank 1
+P0017Crankshaft and exhaust camshaft out of step, bank 1
+P0018Crankshaft and intake camshaft out of step, bank 2
+P0019Crankshaft and exhaust camshaft out of step, bank 2
+P0020Intake cam position actuator circuit, bank 2
+P0021Intake cam timing too advanced, bank 2
+P0022Intake cam timing too retarded, bank 2
+P0023Exhaust cam position actuator circuit, bank 2
+P0024Exhaust cam timing too advanced, bank 2
+P0025Exhaust cam timing too retarded, bank 2
+P0068Manifold pressure or air flow does not match throttle position
+P0087Fuel rail pressure too low
+P0088Fuel rail pressure too high
+P0089Fuel pressure regulator performance
+P0101Mass air flow sensor reading out of range
+P0102Mass air flow sensor signal low
+P0103Mass air flow sensor signal high
+P0106Manifold pressure sensor reading out of range
+P0107Manifold pressure sensor signal low
+P0108Manifold pressure sensor signal high
+P0111Intake air temperature sensor reading out of range
+P0112Intake air temperature sensor signal low
+P0113Intake air temperature sensor signal high
+P0116Coolant temperature sensor reading out of range
+P0117Coolant temperature sensor signal low
+P0118Coolant temperature sensor signal high
+P0121Throttle position sensor A reading out of range
+P0122Throttle position sensor A signal low
+P0123Throttle position sensor A signal high
+P0125Coolant not warm enough for closed-loop fuel control
+P0126Coolant not warm enough for stable operation
+P0128Coolant below thermostat regulating temperature
+P0130Oxygen sensor before catalyst, circuit, bank 1
+P0131Oxygen sensor before catalyst, signal low, bank 1
+P0132Oxygen sensor before catalyst, signal high, bank 1
+P0133Oxygen sensor before catalyst, slow response, bank 1
+P0134Oxygen sensor before catalyst, no activity, bank 1
+P0135Oxygen sensor before catalyst, heater circuit, bank 1
+P0136Oxygen sensor after catalyst, circuit, bank 1
+P0137Oxygen sensor after catalyst, signal low, bank 1
+P0138Oxygen sensor after catalyst, signal high, bank 1
+P0139Oxygen sensor after catalyst, slow response, bank 1
+P0140Oxygen sensor after catalyst, no activity, bank 1
+P0141Oxygen sensor after catalyst, heater circuit, bank 1
+P0150Oxygen sensor before catalyst, circuit, bank 2
+P0151Oxygen sensor before catalyst, signal low, bank 2
+P0152Oxygen sensor before catalyst, signal high, bank 2
+P0153Oxygen sensor before catalyst, slow response, bank 2
+P0154Oxygen sensor before catalyst, no activity, bank 2
+P0155Oxygen sensor before catalyst, heater circuit, bank 2
+P0156Oxygen sensor after catalyst, circuit, bank 2
+P0157Oxygen sensor after catalyst, signal low, bank 2
+P0158Oxygen sensor after catalyst, signal high, bank 2
+P0159Oxygen sensor after catalyst, slow response, bank 2
+P0160Oxygen sensor after catalyst, no activity, bank 2
+P0161Oxygen sensor after catalyst, heater circuit, bank 2
+P0171Running lean, bank 1
+P0172Running rich, bank 1
+P0174Running lean, bank 2
+P0175Running rich, bank 2
+P0191Fuel rail pressure sensor reading out of range
+P0192Fuel rail pressure sensor signal low
+P0193Fuel rail pressure sensor signal high
+P0201Fuel injector circuit, cylinder 1
+P0202Fuel injector circuit, cylinder 2
+P0203Fuel injector circuit, cylinder 3
+P0204Fuel injector circuit, cylinder 4
+P0205Fuel injector circuit, cylinder 5
+P0206Fuel injector circuit, cylinder 6
+P0217Engine overheating
+P0218Transmission fluid overheating
+P0222Throttle position sensor B signal low
+P0223Throttle position sensor B signal high
+P0230Fuel pump control circuit
+P0234Turbo overboost
+P0299Turbo underboost
+P0300Misfire on several cylinders or at random
+P0301Misfire, cylinder 1
+P0302Misfire, cylinder 2
+P0303Misfire, cylinder 3
+P0304Misfire, cylinder 4
+P0305Misfire, cylinder 5
+P0306Misfire, cylinder 6
+P0315Crankshaft position variation not learned
+P0325Knock sensor 1 circuit
+P0326Knock sensor 1 reading out of range
+P0327Knock sensor 1 signal low
+P0328Knock sensor 1 signal high
+P0330Knock sensor 2 circuit
+P0332Knock sensor 2 signal low
+P0333Knock sensor 2 signal high
+P0335Crankshaft position sensor circuit
+P0336Crankshaft position sensor reading out of range
+P0340Camshaft position sensor circuit, bank 1
+P0341Camshaft position sensor reading out of range, bank 1
+P0345Camshaft position sensor circuit, bank 2
+P0351Ignition coil circuit, cylinder 1
+P0352Ignition coil circuit, cylinder 2
+P0353Ignition coil circuit, cylinder 3
+P0354Ignition coil circuit, cylinder 4
+P0355Ignition coil circuit, cylinder 5
+P0356Ignition coil circuit, cylinder 6
+P0420Catalytic converter efficiency low, bank 1
+P0430Catalytic converter efficiency low, bank 2
+P0440Evaporative emission system fault
+P0441Evaporative system purge flow incorrect
+P0442Evaporative system small leak
+P0443Evaporative system purge valve circuit
+P0446Evaporative system vent control circuit
+P0449Evaporative system vent valve circuit
+P0451Evaporative system pressure sensor reading out of range
+P0452Evaporative system pressure sensor signal low
+P0453Evaporative system pressure sensor signal high
+P0455Evaporative system large leak
+P0456Evaporative system very small leak
+P0461Fuel level sensor reading out of range
+P0462Fuel level sensor signal low
+P0463Fuel level sensor signal high
+P0480Cooling fan 1 control circuit
+P0481Cooling fan 2 control circuit
+P0496Evaporative system purging when it should not
+P0500Vehicle speed sensor
+P0506Idle speed lower than expected
+P0507Idle speed higher than expected
+P0521Oil pressure sensor reading out of range
+P0522Oil pressure sensor signal low
+P0523Oil pressure sensor signal high
+P0532Air conditioning pressure sensor signal low
+P0533Air conditioning pressure sensor signal high
+P0560System voltage
+P0562System voltage low
+P0563System voltage high
+P0571Brake switch circuit
+P0601Engine computer memory check failed
+P0602Engine computer programming error
+P0604Engine computer internal memory fault
+P0606Engine computer processor fault
+P0641Sensor reference voltage A circuit
+P0651Sensor reference voltage B circuit
+P0685Engine computer power relay control circuit
+P0690Engine computer power relay voltage high
+P0700Transmission has stored a fault, so read its codes too
+P0711Transmission fluid temperature sensor reading out of range
+P0712Transmission fluid temperature sensor signal low
+P0713Transmission fluid temperature sensor signal high
+P0716Transmission input speed sensor reading out of range
+P0717Transmission input speed sensor no signal
+P0722Transmission output speed sensor no signal
+P0730Incorrect gear ratio
+P0741Torque converter clutch stuck off
+P0742Torque converter clutch stuck on
+P0751Shift solenoid A stuck off
+P0752Shift solenoid A stuck on
+P0756Shift solenoid B stuck off
+P0757Shift solenoid B stuck on
+P0776Pressure control solenoid B stuck off
+P0777Pressure control solenoid B stuck on
+P0796Pressure control solenoid C stuck off
+P0797Pressure control solenoid C stuck on
+P2096Fuel too lean after the catalytic converter, bank 1
+P2097Fuel too rich after the catalytic converter, bank 1
+P2098Fuel too lean after the catalytic converter, bank 2
+P2099Fuel too rich after the catalytic converter, bank 2
+P2101Throttle actuator motor performance
+P2135Throttle position sensors A and B disagree
+P2138Accelerator pedal sensors D and E disagree
+P2177Running lean off idle, bank 1
+P2178Running rich off idle, bank 1
+P2187Running lean at idle, bank 1
+P2188Running rich at idle, bank 1
+P2270Oxygen sensor after catalyst stuck lean, bank 1
+P2271Oxygen sensor after catalyst stuck rich, bank 1
+P2272Oxygen sensor after catalyst stuck lean, bank 2
+P2273Oxygen sensor after catalyst stuck rich, bank 2
+U0073Communication bus A is off
+U0100Lost communication with the engine computer
+U0101Lost communication with the transmission computer
+U0121Lost communication with the ABS module
+U0140Lost communication with the body computer
+U0155Lost communication with the instrument cluster</script>
+<script>
+{
+const $=i=>document.getElementById(i),esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';'),nap=t=>new Promise(r=>setTimeout(r,t)),hx=n=>n.toString(16).toUpperCase().padStart(2,'0');
+const GM=[["1154","7E0","Calculated engine oil temperature",1,1,1,-40,"°C","e",[2018,2025],0],["119F","7E0","Remaining oil life (never confirmed)",1,1,1,0,"%","l",[],0],["11F8","7E0","Misfire history, cylinder 5",2,1,1,0,"","m",[2018,2025],0],["11F9","7E0","Misfire history, cylinder 6",2,1,1,0,"","m",[2018,2025],0],["1200","7E0","Total misfire",1,1,1,0,"","m",[2018,2025],0],["1201","7E0","Misfire history, cylinder 1",2,1,1,0,"","m",[2018,2025],0],["1202","7E0","Misfire history, cylinder 2",2,1,1,0,"","m",[2018,2025],0],["1203","7E0","Misfire history, cylinder 3",2,1,1,0,"","m",[2018,2025],0],["1204","7E0","Misfire history, cylinder 4",2,1,1,0,"","m",[2018,2025],0],["13AF","7E0","Cooling fan motor command",1,100,255,0,"%","e",[2018,2025],0],["1470","7E0","Engine oil pressure",1,400,100,0,"kPa","e",[2018,2025],0],["153E","7E0","Engine oil temperature",1,1,1,-40,"°C","e",[2018,2025],0],["1564","7E0","Air conditioning high side pressure",1,2.02,1,0,"psi","e",[2018,2025],0],["1940","7E0","Transmission fluid temperature",1,1,1,-40,"°C","t",[2018,2025],0],["232C","7E0","Ambient air temperature 2",1,1,1,-40,"°C","e",[2018,2025],0],["36A7","7E0","Air filter life remaining",1,1,1,0,"%","l",[2025],0],["4DC0","7E0","Engine oil life remaining (never confirmed)",1,100,255,0,"%","l",[],0]];
+const TEXT=new Map($('codes').textContent.split('\n').map(l=>[l.slice(0,5),l.slice(5)]));
+// ---------- decoding (pure functions) ----------
+const w=b=>b[0]*256+b[1],pc=b=>b[0]*100/255,tr=b=>(b[0]-128)*100/128;
+const PID={0x04:['Engine load','%',1,pc,0],0x05:['Coolant temperature','°C',1,b=>b[0]-40,0],0x06:['Short fuel trim, bank 1','%',1,tr,1],0x07:['Long fuel trim, bank 1','%',1,tr,1],0x08:['Short fuel trim, bank 2','%',1,tr,1],0x09:['Long fuel trim, bank 2','%',1,tr,1],0x0B:['Manifold pressure','kPa',1,b=>b[0],0],0x0C:['Engine speed','rpm',2,b=>w(b)/4,0],0x0D:['Speed','km/h',1,b=>b[0],0],0x0F:['Intake air','°C',1,b=>b[0]-40,0],0x10:['Air flow','g/s',2,b=>w(b)/100,1],0x11:['Throttle','%',1,pc,0],0x1F:['Time since start','s',2,w,0],0x21:['Distance with light on','km',2,w,0],0x23:['Fuel rail pressure','kPa',2,b=>w(b)*10,0],0x2F:['Fuel level','%',1,pc,0],0x30:['Warm-ups since clear','',1,b=>b[0],0],0x31:['Distance since clear','km',2,w,0],0x33:['Barometer','kPa',1,b=>b[0],0],0x3C:['Catalyst temperature, bank 1','°C',2,b=>w(b)/10-40,0],0x3D:['Catalyst temperature, bank 2','°C',2,b=>w(b)/10-40,0],0x42:['Module voltage','V',2,b=>w(b)/1000,2],0x46:['Outside air','°C',1,b=>b[0]-40,0],0xA6:['Odometer','km',4,b=>(b[0]*16777216+b[1]*65536+b[2]*256+b[3])/10,0]};
+// ISO-TP reassembly from ELM327 lines with headers on (ATH1). Returns one entry per complete message.
+function frames(lines){const open={},out=[];for(const raw of lines){const l=raw.replace(/\s/g,'').toUpperCase(),m=l.match(/^(?:(7E[89A-F])|18DAF1([0-9A-F]{2}))((?:[0-9A-F]{2})+)$/);if(!m)continue;
+ const ecu=m[1]||m[2],b=m[3].match(/../g).map(x=>parseInt(x,16)),t=b[0]>>4;
+ if(t===0){const n=b[0]&15;if(n&&b.length>n)out.push({ecu,b:b.slice(1,1+n)})}
+ else if(t===1&&b.length>2)open[ecu]={n:(b[0]&15)*256+b[1],b:b.slice(2),s:1};
+ else if(t===2&&open[ecu]){const o=open[ecu];if((b[0]&15)!==(o.s&15)){delete open[ecu];continue}o.s++;o.b.push(...b.slice(1));if(o.b.length>=o.n){out.push({ecu,b:o.b.slice(0,o.n)});delete open[ecu]}}}
+ return out}
+const dtc=(a,b)=>'PCBU'[a>>6]+((a>>4)&3)+(a&15).toString(16).toUpperCase()+hx(b);
+const dtcs=(fr,sid)=>fr.filter(f=>f.b[0]===sid).flatMap(f=>{const r=[];for(let i=2;i+1<f.b.length&&r.length<f.b[1];i+=2)if(f.b[i]||f.b[i+1])r.push({code:dtc(f.b[i],f.b[i+1]),ecu:f.ecu});return r});
+const MON=['Catalyst','Heated catalyst','Evaporative system','Secondary air','Particulate filter','Oxygen sensor','Oxygen sensor heater','EGR or valve timing'];
+function status(b){const m=[];['Misfire','Fuel system','Components'].forEach((n,i)=>{if(b[1]>>i&1)m.push([n,!(b[1]>>(i+4)&1)])});MON.forEach((n,i)=>{if(b[2]>>i&1)m.push([n,!(b[3]>>i&1)])});return{mil:!!(b[0]>>7),count:b[0]&127,monitors:m}}
+function multi(b){const o={};for(let i=1;i<b.length;){const p=PID[b[i]];if(!p||i+p[2]>=b.length)break;o[b[i]]=p[3](b.slice(i+1,i+1+p[2]));i+=1+p[2]}return o}
+const gmVal=(g,b)=>{let v=0;for(let i=0;i<g[3];i++)v=v*256+b[i];if(g[10]&&v>=2**(8*g[3]-1))v-=2**(8*g[3]);return v*g[4]/g[5]+g[6]};
+const NOTE={P0128:'Thermostat. GM special coverage N252508350 may replace it free up to 15 years or 240,000 km. Often comes with a "Steering assist is reduced" message.',P0126:'Usually the thermostat. Ask about GM special coverage N252508350.',P0299:'Turbo underboost (2.0T). GM bulletin PIP5889 points to a stuck-open bypass valve.',P0087:'Low fuel rail pressure. Ask a dealer about GM recall N252516900 for the fuel pump control module.',U1518:'Head-up display. GM bulletin 21-NA-127.'};
+const describe=c=>TEXT.get(c)||(/^[PBCU][13]/.test(c)?'GM-specific code. Look it up with "Cadillac" and the code, or ask a dealer.':'No description here. Search the code with "Cadillac XT5", or ask a dealer.');
+function analyse(r){const f=[],v=r.v,run=(v[0x0C]||0)>300,add=(l,t,x)=>f.push({level:l,title:t,text:x});
+ const all=[...r.stored,...r.pending];
+ if(all.some(c=>/^P030/.test(c.code))&&r.mil)add('bad','Misfire recorded','If the check engine light flashes while driving, stop. It can destroy the catalytic converter.');
+ if(v[0x05]>=118)add('bad','Engine is running hot','Shut it off and let it cool before checking coolant.');
+ if(r.volts){if(run){if(r.volts<12.2)add('bad','Charging voltage is low',r.volts+' V with the engine running. Test the battery and alternator soon.');else if(r.volts>15.5)add('bad','Charging voltage is high',r.volts+' V. Have the charging system tested.')}else if(r.volts<11.9)add('bad','Battery is low',r.volts+' V with the engine off. Charge and load-test it. A weak battery can cause false codes.');else if(r.volts<12.3)add('note','Battery is partly charged',r.volts+' V with the engine off.')}
+ if(run)for(const[a,b,n]of[[6,7,1],[8,9,2]])if(v[a]!=null&&v[b]!=null&&Math.abs(v[a]+v[b])>15)add('note','Fuel trim is off on bank '+n,`${(v[a]+v[b]).toFixed(0)}% total. ${v[a]+v[b]>0?'Adding fuel: check for a vacuum leak or low fuel pressure.':'Cutting fuel: check for a leaking injector or a sensor fault.'} Repeat with the engine warm at idle.`);
+ const inc=r.monitors.filter(m=>!m[1]).map(m=>m[0]);
+ if(inc.length&&(v[0x31]??999)<150)add('note','Codes were cleared recently',`Only ${v[0x31]} km ago, and ${inc.length} self-${inc.length===1?'test has':'tests have'} not finished. A clean result means little until they do.`);
+ const mis=r.gm.filter(g=>/Misfire history/.test(g.name)&&g.v>0);if(mis.length)add('note','Misfires counted',mis.map(g=>g.name.replace('Misfire history, ','')+': '+g.v).join(', ')+'. This reading is unconfirmed on 2021 cars, so treat it as a hint.');
+ if(!all.length&&!r.permanent.length)add('ok','No engine or transmission codes','This covers emissions-related codes only, not ABS, airbags, cameras or body electronics.');return f}
+// ---------- adapter ----------
+let link=null,buf='',wait=null,q=Promise.resolve(),lines_=[],demo=false,version='';
+const log=s=>{lines_.push(new Date().toLocaleTimeString()+' '+s);if(lines_.length>2500)lines_.splice(0,800);$('log').textContent=lines_.slice(-250).join('\n')};
+const stat=s=>$('stat').textContent=s;
+const onData=s=>{buf+=s;const i=buf.indexOf('>');if(i<0)return;const l=buf.slice(0,i).replace(/\0/g,'').split(/[\r\n]+/).map(x=>x.trim()).filter(Boolean);buf=buf.slice(i+1);const f=wait;wait=null;f?.(l)};
+// Only these requests may ever leave this page. Clearing codes needs the separate, confirmed path.
+const SAFE=/^(AT(Z|I|RV|DPN|E0|L0|S0|H1|SP[06]|SH7(DF|E0|E2)|ST[0-9A-F]{2}|AT1|CAF1)|0[1](?:[0-9A-F]{2}){1,6}|02[0-9A-F]{4}|03|07|0A|0902|22[0-9A-F]{4})$/;
+let clearing=false;
+function raw(c,ms){return new Promise((ok,no)=>{if(!link)return no(new Error('Not connected'));if(!SAFE.test(c)&&!(c==='04'&&clearing))return no(new Error('Blocked request '+c));
+ const t=setTimeout(()=>{wait=null;late=true;no(new Error('No answer to '+c))},ms);wait=l=>{clearTimeout(t);l=l.filter(x=>x.replace(/\s/g,'').toUpperCase()!==c);log(c+' → '+(l.join(' | ')||'(empty)'));ok(l)};link.send(c+'\r').catch(e=>{clearTimeout(t);wait=null;no(e)})})}
+let late=false;const settle=()=>new Promise(ok=>{late=false;const t=setTimeout(()=>{if(wait===f)wait=null;buf='';ok()},5000),f=()=>{clearTimeout(t);ok()};if(buf.includes('>')){clearTimeout(t);buf='';ok()}else wait=f});
+const cmd=(c,ms=4000)=>{const p=q.then(()=>late&&link?settle():0).then(()=>raw(c,ms));q=p.catch(()=>{});return p};
+let hdr='';const to=async h=>{if(hdr!==h){hdr='';await cmd('ATSH'+h);hdr=h}};
+const ask=async(c,ms)=>frames(await cmd(c,ms));
+const pid=async p=>{const f=(await ask('01'+hx(p))).find(f=>f.b[0]===0x41&&f.b[1]===p);return f?PID[p][3](f.b.slice(2)):null};
+
+const SVC=[0xffe0,0xfff0,0x18f0,0xae30,'e7810a71-73ae-499d-8c15-faa9aef0c3f2'],PAIR={'0000ffe0':['0000ffe1','0000ffe1'],'0000fff0':['0000fff1','0000fff2'],'000018f0':['00002af0','00002af1'],'e7810a71':['bef8d6c9','bef8d6c9']},SPP='00001101-0000-1000-8000-00805f9b34fb';
+async function openBle(){
+ const d=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:SVC});log('Chosen: '+(d.name||'unnamed'));let sv;
+ for(let i=1;;i++)try{const s=await d.gatt.connect();await nap(400*i);sv=await s.getPrimaryServices();break}catch(e){log('Attempt '+i+': '+e.message);try{d.gatt.disconnect()}catch(_){}if(e.name==='NotFoundError')throw new Error('That device has no OBD service over Bluetooth LE. It may be a classic adapter: pair it in settings, then use "Classic Bluetooth or USB".');if(i>2)throw new Error('The adapter refused the connection. Close other scanner apps, unplug it for ten seconds and try again.');await nap(900*i)}
+ let pick=null;for(const s of sv){const ch=await s.getCharacteristics().catch(()=>[]),k=PAIR[s.uuid.slice(0,8)],by=x=>k&&ch.find(c=>c.uuid.startsWith(x)),N=c=>c&&(c.properties.notify||c.properties.indicate),W=c=>c&&(c.properties.write||c.properties.writeWithoutResponse);
+  let n=k&&by(k[0]),o=k&&by(k[1]);if(!N(n)||!W(o)){n=ch.find(c=>N(c)&&W(c))||ch.find(N);o=ch.find(c=>N(c)&&W(c))||ch.find(W)}if(N(n)&&W(o)&&(!pick||(k&&!pick.k)))pick={n,o,k}}
+ if(!pick){d.gatt.disconnect();throw new Error('This Bluetooth device does not look like an OBD adapter.')}
+ const dec=new TextDecoder();pick.n.addEventListener('characteristicvaluechanged',e=>onData(dec.decode(e.target.value,{stream:true})));await pick.n.startNotifications();
+ const lost=()=>drop('The adapter disconnected.');d.addEventListener('gattserverdisconnected',lost);let nr=pick.o.properties.writeWithoutResponse;
+ const wr=c=>nr?pick.o.writeValueWithoutResponse(c):pick.o.writeValueWithResponse(c);
+ return{name:d.name||'Bluetooth LE adapter',async send(s){const b=new TextEncoder().encode(s);for(let i=0;i<b.length;i+=20){const c=b.slice(i,i+20);try{await wr(c)}catch(e){if(!pick.o.properties.write||!pick.o.properties.writeWithoutResponse)throw e;nr=!nr;await wr(c)}}},close(){d.removeEventListener('gattserverdisconnected',lost);if(d.gatt.connected)d.gatt.disconnect()}}}
+async function openSerial(){
+ const p=await navigator.serial.requestPort({allowedBluetoothServiceClassIds:[SPP]}),bt=!!p.getInfo().bluetoothServiceClassId;let ok=false;
+ for(const baudRate of bt?[115200]:[115200,38400,9600]){await p.open({baudRate});if(bt){ok=true;break}
+  // USB adapters differ in speed: look for a printable reply to ATI
+  const wtr=p.writable.getWriter(),rd=p.readable.getReader();let got='';await wtr.write(new TextEncoder().encode('ATI\r'));const stop=setTimeout(()=>rd.cancel().catch(()=>{}),900);
+  try{for(;;){const{value,done}=await rd.read();if(done)break;got+=new TextDecoder().decode(value);if(got.includes('>'))break}}catch(_){}clearTimeout(stop);rd.releaseLock();wtr.releaseLock();log(baudRate+' baud: '+(got.trim()?'answered':'silent'));if(/ELM|STN|OBD|>/.test(got)){ok=true;break}await p.close()}
+ if(!ok)throw new Error('The adapter did not answer at any usual speed. Check that the ignition is on.');
+ const wtr=p.writable.getWriter(),rd=p.readable.getReader(),dec=new TextDecoder();let alive=true;
+ (async()=>{try{for(;;){const{value,done}=await rd.read();if(done)break;onData(dec.decode(value,{stream:true}))}}catch(_){}if(alive)drop('The adapter disconnected.')})();
+ return{name:bt?'Classic Bluetooth adapter':'USB or serial adapter',send:s=>wtr.write(new TextEncoder().encode(s)),async close(){alive=false;try{await rd.cancel()}catch(_){}rd.releaseLock();wtr.releaseLock();await p.close().catch(()=>{})}}}
+async function drop(why){living=false;const l=link;link=null;wait=null;buf='';hdr='';late=false;q=Promise.resolve();demo=false;try{await l?.close()}catch(_){}ui(false);stat(why||'Not connected');if(why)log(why)}
+function ui(on){$('s-con').hidden=on;$('s-scan').hidden=!on;$('off').hidden=!on;if(!on)$('s-live').hidden=true}
+async function connect(open){$('warn').innerHTML='';stat('Connecting…');
+ try{link=await open();log('Connected: '+link.name);try{await cmd('ATZ',6000)}catch(_){log('No reply to reset, carrying on')}
+  for(const c of['ATE0','ATL0','ATS0','ATH1','ATAT1','ATST64'])await cmd(c);version=(await cmd('ATI')).find(x=>/ELM|STN|OBD/i.test(x))||'adapter';
+  let car=[];for(const s of['ATSP6','ATSP0']){await cmd(s);hdr='';stat('Looking for the car…');car=await ask('0100',12000).catch(()=>[]);if(car.length)break}
+  if(!car.length)throw new Error('The adapter works, but the car did not answer. Turn the ignition on and connect again.');
+  pids=null;ui(true);stat((demo?'Demo car, not your XT5':link.name+' · '+version))}
+ catch(e){const m=e.name==='NotFoundError'?'No adapter was chosen. If the list was empty, turn on Bluetooth, and on Android allow Chrome to find nearby devices.':e.name==='SecurityError'?'The browser blocked access. Open this page directly in Chrome or Edge.':e.message;await drop(m);$('warn').innerHTML=`<p class="card bad">${esc(m)}</p>`}}
+let pids=null;
+async function support(){if(pids)return pids;pids=new Set();await to('7E0');for(const base of[0,0x20,0x40,0x60,0x80,0xA0]){const f=(await ask('01'+hx(base)).catch(()=>[])).find(f=>f.b[0]===0x41&&f.b[1]===base);if(!f)break;for(let i=0;i<32;i++)if(f.b[2+(i>>3)]>>(7-(i&7))&1)pids.add(base+i+1);if(!pids.has(base+32))break}return pids}
+// ---------- full scan ----------
+let R=null;
+async function scan(){living=false;$('s-live').hidden=true;$('scan').disabled=$('live').disabled=true;$('rep').innerHTML='';const p=s=>$('prog').textContent=s;
+ const soft=async(f,d)=>{try{return await f()}catch(e){if(!link)throw e;miss.push(e.message);return d}},miss=[];
+ try{const d=new Date(),r={type:'xt5-scan',v:{},ver:1,date:d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'),time:d.toTimeString().slice(0,5),demo,adapter:version,mil:false,monitors:[],gm:[],stored:[],pending:[],permanent:[]};
+  p('Reading trouble codes…');await to('7DF');const vv=(await soft(()=>cmd('ATRV'),[])).find(x=>/^\d+(\.\d+)?V?$/i.test(x));r.volts=vv?parseFloat(vv):null;
+  const uniq=a=>[...new Map(a.map(c=>[c.code,c])).values()].map(c=>({...c,text:describe(c.code),ecu:c.ecu==='7E8'?'engine':c.ecu==='7EA'?'transmission':c.ecu}));
+  let okCodes=0;for(const[k,c,s]of[['stored','03',0x43],['pending','07',0x47],['permanent','0A',0x4A]]){const f=await soft(()=>ask(c,8000),null);if(f?.some(x=>x.b[0]===s)){okCodes++;r[k]=uniq(dtcs(f,s))}else if(k!=='permanent')miss.push('No reply to '+k+' codes')}
+  if(!okCodes)throw new Error('The car did not answer the code request. Check that the ignition is on, then scan again.');
+  const st=(await soft(()=>ask('0101'),[])).filter(f=>f.b[0]===0x41&&f.b[1]===1);for(const f of st){const s=status(f.b.slice(2));r.mil=r.mil||s.mil;if(f.ecu==='7E8'||st.length===1)r.monitors=s.monitors}
+  p('Reading sensors…');const S=await support();for(const k of Object.keys(PID).map(Number))if(S.has(k)){const v=await soft(()=>pid(k),null);if(v!=null)r.v[k]=Math.round(v*100)/100}
+  r.odo=r.v[0xA6]?Math.round(r.v[0xA6]):null;r.engine=S.has(0x18)?'3.6':S.has(0x05)?'2.0':'';
+  if(r.stored.length){p('Reading the freeze frame…');r.freeze={};for(const k of[0x04,0x05,0x06,0x07,0x0C,0x0D]){const f=(await soft(()=>ask('02'+hx(k)+'00'),[])).find(f=>f.b[0]===0x42&&f.b[1]===k);if(f)r.freeze[k]=Math.round(PID[k][3](f.b.slice(3))*10)/10}}
+  p('Trying GM readings…');for(const g of GM){await to(g[1]);const f=(await soft(()=>ask('22'+g[0]),[])).find(f=>f.b[0]===0x62&&hx(f.b[1])+hx(f.b[2])===g[0]&&f.b.length>=3+g[3]);if(f)r.gm.push({id:g[0],name:g[2],v:Math.round(gmVal(g,f.b.slice(3))*10)/10,unit:g[7]})}
+  await to('7DF');r.incomplete=miss.length;r.findings=analyse(r);R=r;if(!demo)try{const h=JSON.parse(localStorage.xt5scans||'[]');h.unshift(r);localStorage.xt5scans=JSON.stringify(h.slice(0,20))}catch(_){}
+  p(miss.length?`Finished. ${miss.length} ${miss.length===1?'reading':'readings'} did not come through.`:'Finished.');show(r)}
+ catch(e){p(e.message)}$('scan').disabled=$('live').disabled=!link}
+const cl=(t,a,n)=>`<div><h2>${t}</h2><p class="m">${n}</p>${a.map(c=>`<div class="it"><h3>${esc(c.code)} <span class="m">${esc(c.ecu)}</span></h3><p>${esc(c.text)}</p>${NOTE[c.code]?`<p><b>On your XT5:</b> ${esc(NOTE[c.code])}</p>`:''}</div>`).join('')}</div>`;
+function show(r){const has=r.stored.length+r.pending.length+r.permanent.length;
+ $('rep').innerHTML=(r.demo?'<p class="card"><b>Demo data.</b> None of this is from your car.</p>':'')+`<div class="card"><h2>${r.mil?'Check engine light is on':has?'Codes found':'No codes found'}</h2><p>${r.stored.length} stored, ${r.pending.length} pending, ${r.permanent.length} permanent${r.volts?' · '+r.volts+' V':''}${r.odo?' · '+r.odo.toLocaleString('en-CA')+' km':''}</p><div class="row"><button class="pri" data-a="copy">Copy for the tracker</button><button data-a="save">Save the report</button></div><p class="m">In XT5 service tracker, open Issues, then Import a scan, and paste.</p></div>
+ <div>${r.findings.map(f=>`<div class="it"><h3 class="${f.level==='bad'?'bad':''}">${esc(f.title)}</h3><p>${esc(f.text)}</p></div>`).join('')}</div>
+ ${r.stored.length?cl('Stored codes',r.stored,'Confirmed faults.'):''}${r.pending.length?cl('Pending codes',r.pending,'Seen once. They become stored if the fault returns.'):''}${r.permanent.length?cl('Permanent codes',r.permanent,'Only the car can clear these, after it passes its own test.'):''}
+ ${r.freeze&&Object.keys(r.freeze).length?`<div><h2>When the fault was stored</h2><p>${Object.entries(r.freeze).map(([k,v])=>`${PID[k][0]}: ${v} ${PID[k][1]}`).map(esc).join('<br>')}</p></div>`:''}
+ ${r.monitors.length?`<div><h2>Self-tests</h2><p>${r.monitors.map(m=>esc(m[0])+': '+(m[1]?'complete':'<b>not finished</b>')).join('<br>')}</p></div>`:''}
+ <div><h2>Readings</h2><div class="grid" style="margin-top:10px">${Object.entries(r.v).map(([k,v])=>`<div class="g"><b>${v.toLocaleString('en-CA',{maximumFractionDigits:PID[k][4]})}</b><span>${PID[k][0]}${PID[k][1]?', '+PID[k][1]:''}</span></div>`).join('')}</div></div>
+ ${r.gm.length?`<div><h2>GM readings</h2><p class="m">Your car answered these, but most have only been confirmed on other XT5 years, and those marked "never confirmed" on none. Compare with the dash before trusting one.</p><div class="grid" style="margin-top:10px">${r.gm.map(g=>`<div class="g"><b>${esc(g.v)}</b><span>${esc(g.name)}${g.unit?', '+esc(g.unit):''}</span></div>`).join('')}</div></div>`:''}
+ ${has?`<details><summary>Clear codes</summary><div class="card" style="margin-top:8px"><p><b>Usually, don't.</b> Clearing erases the evidence a dealer needs for a warranty or recall repair, and resets the self-tests. It doesn't fix the fault.</p><label class="ck"><input type="checkbox" id="c1"> I saved this report, and the repair is done or I don't need the codes.</label><label class="ck"><input type="checkbox" id="c2"> The ignition is on, and the engine is off.</label><div class="row"><button data-a="clear">Clear the codes</button></div><p id="cr" role="status"></p></div></details>`:''}`}
+const pack=r=>JSON.stringify({type:r.type,ver:r.ver,demo:r.demo,date:r.date,time:r.time,adapter:r.adapter,volts:r.volts,odo:r.odo,engine:r.engine,mil:r.mil,stored:r.stored,pending:r.pending,permanent:r.permanent,unfinished:r.monitors.filter(m=>!m[1]).map(m=>m[0]),values:Object.entries(r.v).map(([k,v])=>[PID[k][0],v,PID[k][1]]),gm:r.gm.map(g=>[g.name,g.v,g.unit]),findings:r.findings});
+const file=(n,t,y)=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([t],{type:y}));a.download=n;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000)};
+async function clear_(){const o=s=>$('cr').textContent=s;if(!$('c1').checked||!$('c2').checked)return o('Tick both boxes first.');try{await to('7DF');const rpm=await pid(0x0C);if(rpm==null)return o('Could not confirm the engine is off, so nothing was cleared.');if(rpm>0)return o('The engine is running. Turn it off, leave the ignition on, and try again.');
+ clearing=true;const f=await ask('04',8000);clearing=false;o(f.some(x=>x.b[0]===0x44)?'Cleared. Scan again after a few drives.':'The car refused. Nothing was cleared.')}catch(e){o(e.message)}finally{clearing=false}}
+$('rep').addEventListener('click',async e=>{const a=e.target.dataset?.a;if(!a)return;if(a==='copy'){try{await navigator.clipboard.writeText(pack(R));e.target.textContent='Copied'}catch(_){file('xt5-scan-'+R.date+'.json',pack(R),'application/json');e.target.textContent='Saved as a file instead'}}if(a==='save')file('xt5-scan-'+R.date+'.json',pack(R),'application/json');if(a==='clear')clear_()});
+// ---------- live ----------
+let living=false,rec=[];const LV=[0x0C,0x0D,0x05,0x42,0x06,0x07,0x08,0x09,0x04,0x10,0x0F,0x46,0x1F,0x3C];
+function warm(rec){const t=rec.filter(r=>r[0x05]!=null&&r[0x1F]!=null);if(!t.length)return['Warm-up check','Waiting for coolant temperature.'];const last=t[t.length-1],mx=Math.max(...t.map(r=>r[0x05])),run=last[0x1F],on=last[0x0C]>300;
+ if(!on)return['Warm-up check','Start the engine from cold to check the thermostat.'];if(mx>=85)return['Reaches normal temperature',`Coolant got to ${mx}°C. The thermostat looks fine on this run.`];if(run>=900&&mx<78)return['Warming up too slowly',`Only ${mx}°C after ${Math.round(run/60)} minutes. That fits a thermostat stuck open. Repeat once from cold, and mention GM coverage N252508350 to the dealer.`];return['Warm-up check',`${last[0x05]}°C after ${Math.round(run/60)} min. It should pass 85°C within about 15 minutes of driving. Idling in the cold takes longer.`]}
+async function live(){if(living){living=false;return}living=true;rec=[];$('s-live').hidden=false;$('live').textContent='Stop live readings';let single=false,bad=0;
+ try{const S=await support(),L=LV.filter(p=>S.has(p));await to('7E0');
+  while(living&&link){const o={t:Date.now()};
+   if(!single)for(let i=0;i<L.length;i+=6){const g=L.slice(i,i+6),f=(await ask('01'+g.map(hx).join('')).catch(()=>[])).find(f=>f.b[0]===0x41);if(f)Object.assign(o,multi(f.b));else{single=true;log('Reading one sensor at a time');break}}
+   if(single)for(const p of L){if(!living)break;const v=await pid(p).catch(()=>null);if(v!=null)o[p]=v}
+   if(Object.keys(o).length<2){if(++bad>4){$('prog').textContent='The car stopped answering.';break}await nap(600);continue}bad=0;rec.push(o);if(rec.length>20000)rec.shift();paint(o,L);await nap(demo?150:30)}}
+ catch(e){$('prog').textContent=e.message}living=false;$('live').textContent='Live readings';if(link)to('7DF').catch(()=>{})}
+function paint(o,L){$('lv').innerHTML=L.filter(p=>o[p]!=null).map(p=>`<div class="g"><b>${o[p].toFixed(PID[p][4])}</b><span>${PID[p][0]}, ${PID[p][1]}</span></div>`).join('');const[a,b]=warm(rec);$('warmup').innerHTML=`<h3>${esc(a)}</h3><p>${esc(b)}</p>`;
+ const s=$('ch'),W=s.clientWidth||300,H=120,d=rec.filter(r=>r[5]!=null);if(d.length<2)return;const t0=d[0].t,T=Math.max(1,d[d.length-1].t-t0),st=Math.ceil(d.length/400),y=v=>H-8-(Math.min(120,Math.max(-20,v))+20)/140*(H-16);s.innerHTML=`<line x1="0" x2="${W}" y1="${y(85)}" y2="${y(85)}" stroke="currentColor" stroke-dasharray="4 5" opacity=".5"/><text x="6" y="${y(85)-5}" font-size="13" fill="currentColor">85°C coolant</text><polyline fill="none" stroke="#c9430f" stroke-width="2.5" points="${d.filter((_,i)=>i%st===0||i===d.length-1).map(r=>((r.t-t0)/T*W).toFixed(1)+','+y(r[5]).toFixed(1)).join(' ')}"/>`}
+// ---------- demo car ----------
+function fakeCar(){const t0=Date.now();let h='7DF',cleared=false;const seg=(e,b)=>{if(b.length<8)return[e+hx(b.length)+b.map(hx).join('')];const o=[e+'1'+(b.length).toString(16).toUpperCase().padStart(3,'0')+b.slice(0,6).map(hx).join('')];for(let i=6,n=1;i<b.length;i+=7,n++)o.push(e+'2'+(n&15).toString(16).toUpperCase()+b.slice(i,i+7).map(hx).join(''));return o};
+ const s=()=>(Date.now()-t0)/1000,D={4:()=>[60],5:()=>[Math.min(112,40+Math.round(s()*4))],6:()=>[131],7:()=>[133],8:()=>[126],9:()=>[130],0xB:()=>[34],0xC:()=>{const r=(720+Math.round(Math.sin(s())*20))*4;return[r>>8,r&255]},0xD:()=>[0],0xF:()=>[38],0x10:()=>[2,30],0x11:()=>[38],0x1F:()=>{const v=Math.round(s()*30);return[v>>8,v&255]},0x21:()=>[0,42],0x23:()=>[1,200],0x2F:()=>[150],0x30:()=>[40],0x31:()=>[9,40],0x33:()=>[100],0x3C:()=>[18,0],0x3D:()=>[17,200],0x42:()=>[55,20],0x46:()=>[37],0xA6:()=>[0,15,66,64]};
+ const sup=base=>{const b=[0,0,0,0];for(const k of[...Object.keys(D).map(Number),1,0x18,0x20,0x40,0x60,0x80,0xA0])if(k>base&&k<=base+32){const i=k-base-1;b[i>>3]|=128>>(i&7)}return b};
+ const go=c=>{if(/^ATSH/.test(c)){h=c.slice(4);return['OK']}if(c==='ATZ'||c==='ATI')return['ELM327 v1.5'];if(c==='ATRV')return['14.1V'];if(/^AT/.test(c))return['OK'];const b=c.match(/../g).map(x=>parseInt(x,16));
+  if(b[0]===1){if(b[1]%32===0&&b.length===2)return seg('7E8',[0x41,b[1],...sup(b[1])]);if(b[1]===1)return[...seg('7E8',[0x41,1,cleared?0:0x81,7,0x65,cleared?0x65:0]),...(h==='7DF'?seg('7EA',[0x41,1,0,4,0,0]):[])];const o=[0x41];for(const p of b.slice(1))if(D[p])o.push(p,...D[p]());return o.length>1?seg('7E8',o):['NO DATA']}
+  if(b[0]===2)return D[b[1]]&&!cleared?seg('7E8',[0x42,b[1],0,...D[b[1]]()]):['NO DATA'];
+  if(b[0]===3)return[...seg('7E8',cleared?[0x43,0]:[0x43,1,1,0x28]),...seg('7EA',[0x43,0])];if(b[0]===7)return[...seg('7E8',cleared?[0x47,0]:[0x47,1,3,0]),...seg('7EA',[0x47,0])];if(b[0]===0xA)return seg('7E8',cleared?[0x4A,0]:[0x4A,1,1,0x28]);if(b[0]===4)return['7E8037F0422'];
+  if(b[0]===0x22){const g={1940:[104],1470:[70],'36A7':[62],1201:[0,0],1202:[0,3],1203:[0,0],1204:[0,0]}[c.slice(2)];return g?seg('7E8',[0x62,b[1],b[2],...g]):['7E8037F2231']}return['?']};
+ return{name:'Demo',async send(x){const c=x.trim();setTimeout(()=>onData(go(c).join('\r')+'\r\r>'),12)},close(){}}}
+$('ble').onclick=()=>connect(openBle);$('ser').onclick=()=>connect(openSerial);$('demo').onclick=()=>{demo=true;connect(async()=>fakeCar())};$('off').onclick=()=>drop();$('scan').onclick=scan;$('live').onclick=live;
+$('csv').onclick=()=>{if(!rec.length)return;const k=LV.filter(p=>rec.some(r=>r[p]!=null));file('xt5-live.csv',[['Time',...k.map(p=>PID[p][0]+' '+PID[p][1])].join(','),...rec.map(r=>[new Date(r.t).toISOString(),...k.map(p=>r[p]??'')].join(','))].join('\r\n'),'text/csv')};
+$('clog').onclick=async e=>{try{await navigator.clipboard.writeText(lines_.join('\n'));e.target.textContent='Copied'}catch(_){file('xt5-log.txt',lines_.join('\n'),'text/plain')}};
+$('ble').disabled=!navigator.bluetooth;$('ser').disabled=!navigator.serial;
+if(!navigator.bluetooth&&!navigator.serial)$('warn').innerHTML=`<p class="card">${/iPhone|iPad/.test(navigator.userAgent)?'iPhone and iPad browsers can\'t reach a Bluetooth adapter. Use an Android phone or a computer.':!isSecureContext?'This page needs a secure (https) address to use Bluetooth.':'Use Chrome or Edge on a computer or Android phone. Firefox and Safari can\'t reach the adapter.'}</p>`;
+if('serviceWorker'in navigator&&location.protocol==='https:')navigator.serviceWorker.register('sw.js').catch(()=>{});
+window.xt5={frames,dtcs,status,multi,gmVal,analyse,warm,PID,GM,SAFE,use:o=>connect(async()=>o),feed:onData,report:()=>R};
+}
+</script></body></html>
